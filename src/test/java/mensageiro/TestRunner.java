@@ -81,7 +81,7 @@ public final class TestRunner {
         }
 
         // Estilo testXxx (testes da Nadia)
-        for (Class<?> c : new Class<?>[]{SmokeTest.class, FrameTest.class, CodecTest.class, RelayIdentityTest.class, AuthTest.class, StoreTest.class, TokenTest.class}) {
+        for (Class<?> c : new Class<?>[]{SmokeTest.class, FrameTest.class, CodecTest.class, RelayIdentityTest.class, AuthTest.class, StoreTest.class, TokenTest.class, IntegrationTest.class}) {
             registerTestMethods(c);
         }
 

@@ -21,7 +21,7 @@ import java.util.concurrent.Executors;
  */
 public final class RelayServer implements AutoCloseable {
     static final int MAX_CLIENTES = 64;
-    static final int TIMEOUT_INATIVIDADE_MS = 60_000;
+    static final int TIMEOUT_INATIVIDADE_MS = 3 * 60_000;   // 3 min antes de autenticar
 
     private final Authenticator authenticator;
     private final Sessions sessions = new Sessions();
@@ -52,7 +52,7 @@ public final class RelayServer implements AutoCloseable {
             while (true) {
                 Socket socket = server.accept();                 // espera por um cliente
                 socket.setSoTimeout(TIMEOUT_INATIVIDADE_MS);     // 60 s parado -> fecha
-                pool.submit(new ClientHandler(socket, authenticator, sessions, store, tokens));
+                pool.execute(new ClientHandler(socket, authenticator, sessions, store, tokens));
             }
         } catch (IOException e) {
             // o ServerSocket foi fechado: fim normal

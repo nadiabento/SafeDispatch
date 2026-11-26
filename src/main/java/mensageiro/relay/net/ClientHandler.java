@@ -48,6 +48,8 @@ public final class ClientHandler implements Runnable {
     static final int MAX_BYTES_POR_FETCH = 900 * 1024; // abaixo do limite de 1 MiB por frame
     static final int MAX_MSGS_POR_FETCH = 100;
 
+    static final int TIMEOUT_SESSAO_MS = 30 * 60_000;       // 30 min depois de autenticar
+
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final Socket socket;
@@ -152,6 +154,7 @@ public final class ClientHandler implements Runnable {
         if (!authenticator.concluir(d, assinatura)) { enviarErro(ERRO_AUTENTICACAO, "autenticação falhou"); return; }
 
         utilizador = d.utilizador();
+        socket.setSoTimeout(TIMEOUT_SESSAO_MS);   // autenticado: pode esperar mensagens mais tempo
         sessions.registar(utilizador, this);
         // O token que o cliente vai apresentar nos pedidos seguintes (FETCH, RENEW)
         TokenService.Token t = tokens.emitir(utilizador, TokenService.ESCOPO_LEVANTAR);
