@@ -55,6 +55,7 @@ public final class ClientSession implements Closeable {
 
     private volatile Identity me;
     private volatile byte[] token; // credencial devolvida pelo relay (opaca; o Módulo C define o formato)
+    private volatile long tokenExpires;
 
     public ClientSession(String host, int port, byte[] relayPub,
                          Consumer<Received> onMessage, Consumer<String> onWarning) throws IOException {
@@ -84,7 +85,8 @@ public final class ClientSession implements Closeable {
 
     /** Já registado (identidade vinda do cofre): só autentica. */
     public void login(Identity id) throws IOException, GeneralSecurityException {
-        authenticate(id);
+     authenticate(id);
+     fetchPending();
     }
 
     /**
@@ -108,7 +110,56 @@ public final class ClientSession implements Closeable {
         byte[] sig = id.signAuth(nonce);
         Frame.Message ok = conn.request(MessageType.AUTH, new Codec.Writer().bytes(sig).toByteArray(), MessageType.AUTH_OK);
         this.me = id;
-        this.token = ok.payload();
+        Codec.Reader ar = new Codec.Reader(ok.payload());
+        this.token = ar.bytes(256);          // o token (opaco)
+        this.tokenExpires = ar.u64();        // quando expira (ms)
+        ar.end();
+    }
+
+        /** Renova o token (válido 5 min; renovável até 1 h desde o login). */
+    public void renewToken() throws IOException {
+        Frame.Message m = conn.request(MessageType.RENEW,
+                new Codec.Writer().bytes(token).toByteArray(), MessageType.RENEW_OK);
+        Codec.Reader r = new Codec.Reader(m.payload());
+        this.token = r.bytes(256);
+        this.tokenExpires = r.u64();
+        r.end();
+    }
+
+    /**
+     * Levanta as mensagens que o relay guardou enquanto estivemos offline e trata cada uma como um DELIVER.
+     * Cada FETCH confirma as mensagens do anterior (o relay só as apaga depois de confirmadas).
+     * Devolve quantas chegaram. Chamar logo a seguir ao login.
+     */
+    public int fetchPending() throws IOException {
+        requireMe();
+        if (System.currentTimeMillis() > tokenExpires - 30_000) renewToken();   // não deixar o token expirar
+        int total = 0;
+        java.util.List<byte[]> toConfirm = new java.util.ArrayList<>();
+        boolean more;
+        do {
+            Codec.Writer w = new Codec.Writer().bytes(token).u32(toConfirm.size());
+            for (byte[] id : toConfirm) w.bytes(id);
+            Frame.Message m = conn.request(MessageType.FETCH, w.toByteArray(), MessageType.FETCH_OK);
+            toConfirm.clear();
+
+            Codec.Reader r = new Codec.Reader(m.payload());
+            more = r.u8() == 1;
+            long n = r.u32();
+            for (long i = 0; i < n; i++) {
+                byte[] msgId = r.bytes(16);
+                byte[] env = r.bytes(512 * 1024);
+                toConfirm.add(msgId);
+                try {
+                    inbox.execute(() -> handleDeliver(env));
+                } catch (RejectedExecutionException closing) {
+                    return total;
+                }
+                total++;
+            }
+            r.end();
+        } while (more || !toConfirm.isEmpty());   // um último FETCH confirma o último lote
+        return total;
     }
 
     // ---------------- pesquisa ----------------
@@ -177,7 +228,7 @@ public final class ClientSession implements Closeable {
     public String myId() { return requireMe().userId; }
 
       /** Credencial devolvida pelo relay no login (opaca; o Módulo C define o formato). */
-  public byte[] token() { byte[] t = token; return t == null ? null : t.clone(); }
+    public byte[] token() { byte[] t = token; return t == null ? null : t.clone(); }
   
     private Identity requireMe() {
         Identity id = me;

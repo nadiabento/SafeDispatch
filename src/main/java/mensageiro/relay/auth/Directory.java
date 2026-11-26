@@ -1,26 +1,29 @@
 package mensageiro.relay.auth;
 
+import mensageiro.common.crypto.Registration;
+
 import java.security.GeneralSecurityException;
 import java.security.KeyFactory;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Pattern;
 
 /**
- * Diretório de utilizadores do relay: nome -> chaves públicas.
- * Guardado em memória (a persistência em disco fica para a Entrega 2).
- * É seguro para várias threads (ConcurrentHashMap).
+ * Diretório de utilizadores do relay: nome -> chaves públicas e prova de registo.
+ * Guardado em memória. É seguro para várias threads (ConcurrentHashMap).
  */
 public final class Directory {
-    /** Nome válido: 3 a 32 caracteres, só letras minúsculas, dígitos e '_'. */
-    private static final Pattern NOME_VALIDO = Pattern.compile("[a-z0-9_]{3,32}");
 
-    /** Um utilizador registado: o nome, a chave de assinatura (Ed25519) e a de acordo de chave (X25519). */
-    public record Entry(String user, byte[] pubSign, byte[] pubKex) {}
+    /**
+     * Um utilizador registado: o nome, a chave de assinatura (Ed25519), a de acordo de chave (X25519)
+     * e a prova de posse. A prova é guardada para o LOOKUP a devolver: os clientes verificam-na
+     * sozinhos, sem confiar no relay.
+     */
+    public record Entry(String user, byte[] pubSign, byte[] pubKex, byte[] prova) {}
 
     private final ConcurrentHashMap<String, Entry> users = new ConcurrentHashMap<>();
 
-    public static boolean nomeValido(String user) { return NOME_VALIDO.matcher(user).matches(); }
+    /** A regra do nome é a mesma do cliente (Registration.validUserId), para os dois lados concordarem. */
+    public static boolean nomeValido(String user) { return Registration.validUserId(user); }
 
     /** As chaves têm de ser mesmo chaves Ed25519 / X25519 válidas, e não bytes quaisquer. */
     static boolean chavesValidas(byte[] pubSign, byte[] pubKex) {

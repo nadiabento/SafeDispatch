@@ -46,7 +46,7 @@ public final class Authenticator {
         if (!Directory.nomeValido(user)) return false;
         // verifyRegister valida as duas chaves e verifica a assinatura com a chave enviada
         if (!Proofs.verifyRegister(user, pubSign, pubKex, prova)) return false;
-        return directory.adicionar(new Directory.Entry(user, pubSign, pubKex));
+        return directory.adicionar(new Directory.Entry(user, pubSign, pubKex, prova));
     }
 
     /** Passo 1 do handshake. Devolve null se o utilizador não existir. */

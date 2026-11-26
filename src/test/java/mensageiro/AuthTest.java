@@ -2,6 +2,8 @@ package mensageiro;
 
 import mensageiro.common.crypto.Proofs;
 import mensageiro.common.protocol.*;
+import mensageiro.common.crypto.Envelope;
+import mensageiro.common.crypto.Registration;
 import mensageiro.relay.RelayServer;
 import mensageiro.relay.auth.RelayIdentity;
 
@@ -78,6 +80,12 @@ public final class AuthTest {
         return RelayIdentity.loadOrCreate(Files.createTempDirectory("relay"));
     }
 
+    /** Envelope real (o da Jessica) de 'de' para 'para'. */
+    private static byte[] envelope(Cliente de, String para, java.security.PublicKey agreePara, String texto) throws Exception {
+        return Envelope.seal(texto.getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                de.user, de.sign.getPrivate(), para, agreePara);
+    }
+
     private static void esperaErro(Frame.Message m, String quando) {
         check(m != null && m.type() == MessageType.ERROR, quando + ": esperava ERROR, veio " + (m == null ? "nada" : m.type()));
     }
@@ -114,6 +122,16 @@ public final class AuthTest {
             try (var a = new Cliente(porta, "alice"); var intruso = new Cliente(porta, "alice")) {
                 check(a.registar().type() == MessageType.REGISTER_OK, "1.º registo");
                 esperaErro(intruso.registar(), "2.º registo com o mesmo nome");
+            }
+        }
+    }
+
+    // Os nomes do cliente (com '.', '-' e maiúsculas) são aceites
+    static void testNomeComPontoEHifenAceite() throws Exception {
+        try (var relay = new RelayServer(novaIdentidade())) {
+            int porta = relay.start(0);
+            try (var c = new Cliente(porta, "Ana.Silva-2")) {
+                check(c.registar().type() == MessageType.REGISTER_OK, "nome do cliente devia ser aceite");
             }
         }
     }
@@ -202,7 +220,7 @@ public final class AuthTest {
         }
     }
 
-    // Descoberta + envio entre dois clientes; o relay indica o remetente AUTENTICADO e não altera o envelope
+    // Descoberta + envio: o LOOKUP traz a prova de registo e o relay entrega o envelope sem o alterar
     static void testDescobertaEEnvioEntreDoisClientes() throws Exception {
         var id = novaIdentidade();
         try (var relay = new RelayServer(id)) {
@@ -212,42 +230,56 @@ public final class AuthTest {
                 check(alice.autenticar(id.publicKeyBytes()).type() == MessageType.AUTH_OK, "alice autentica");
                 check(bob.autenticar(id.publicKeyBytes()).type() == MessageType.AUTH_OK, "bob autentica");
 
-                // Descoberta: a alice obtém as chaves do bob
+                // Descoberta: o LOOKUP_OK é uma Registration (id, chaves, prova)
                 alice.enviar(MessageType.LOOKUP, new Codec.Writer().string("bob").toByteArray());
                 var lk = alice.receber();
                 check(lk.type() == MessageType.LOOKUP_OK, "lookup");
-                var r = new Codec.Reader(lk.payload());
-                String nome = r.string(32); byte[] ps = r.bytes(128), pk = r.bytes(128);
-                check(nome.equals("bob") && Arrays.equals(ps, bob.sign.getPublic().getEncoded()), "chaves do bob");
-                check(Arrays.equals(pk, bob.kex.getPublic().getEncoded()), "chave de acordo do bob");
+                var reg = Registration.decode(lk.payload());
+                check(reg.userId().equals("bob") && Arrays.equals(reg.signPub(), bob.sign.getPublic().getEncoded()), "chaves do bob");
+                check(Arrays.equals(reg.agreePub(), bob.kex.getPublic().getEncoded()), "chave de acordo do bob");
+                check(reg.valid(), "a prova de registo devia vir e verificar");
 
-                // Envio: bytes opacos que o relay não pode alterar
-                byte[] envelope = new byte[300];
-                RANDOM.nextBytes(envelope);
-                alice.enviar(MessageType.SEND, new Codec.Writer().string("bob").bytes(envelope).toByteArray());
-                var ok = alice.receber();
-                check(ok.type() == MessageType.SEND_OK, "SEND_OK");
+                // Envio: o relay entrega o envelope tal e qual, e o bob consegue abri-lo
+                byte[] env = envelope(alice, "bob", bob.kex.getPublic(), "olá bob");
+                alice.enviar(MessageType.SEND, env);
+                check(alice.receber().type() == MessageType.SEND_OK, "SEND_OK");
 
                 var entrega = bob.receber();
                 check(entrega.type() == MessageType.DELIVER, "bob devia receber DELIVER");
-                var d = new Codec.Reader(entrega.payload());
-                check(d.string(32).equals("alice"), "o remetente tem de ser o utilizador autenticado");
-                d.bytes(16);
-                check(Arrays.equals(envelope, d.bytes(1 << 20)), "o envelope devia chegar intacto");
+                check(Arrays.equals(env, entrega.payload()), "o envelope devia chegar intacto");
+                var aberto = Envelope.open(entrega.payload(), "alice", alice.sign.getPublic(), "bob", bob.kex);
+                check(new String(aberto.plaintext(), java.nio.charset.StandardCharsets.UTF_8).equals("olá bob"), "texto");
             }
         }
     }
 
-    // Enviar para um utilizador desconhecido/offline dá erro (o armazenamento diferido é da Entrega 2)
-    static void testDestinatarioOfflineDaErro() throws Exception {
+    // Enviar para um utilizador que não existe dá erro
+    static void testDestinatarioDesconhecidoDaErro() throws Exception {
         var id = novaIdentidade();
         try (var relay = new RelayServer(id)) {
             int porta = relay.start(0);
             try (var alice = new Cliente(porta, "alice")) {
                 alice.registar();
                 alice.autenticar(id.publicKeyBytes());
-                alice.enviar(MessageType.SEND, new Codec.Writer().string("ninguem").bytes(new byte[]{1}).toByteArray());
+                var pkQualquer = KeyPairGenerator.getInstance("X25519").generateKeyPair().getPublic();
+                alice.enviar(MessageType.SEND, envelope(alice, "ninguem", pkQualquer, "olá"));
                 esperaErro(alice.receber(), "destinatário inexistente");
+            }
+        }
+    }
+
+     // O remetente do envelope tem de ser o utilizador autenticado
+    static void testRemetenteForjadoRecusado() throws Exception {
+        var id = novaIdentidade();
+        try (var relay = new RelayServer(id)) {
+            int porta = relay.start(0);
+            try (var alice = new Cliente(porta, "alice"); var bob = new Cliente(porta, "bob")) {
+                alice.registar(); bob.registar();
+                alice.autenticar(id.publicKeyBytes());
+                // A alice fabrica um envelope que diz ser do "bob"
+                byte[] falso = Envelope.seal(new byte[]{1}, "bob", alice.sign.getPrivate(), "bob", bob.kex.getPublic());
+                alice.enviar(MessageType.SEND, falso);
+                esperaErro(alice.receber(), "remetente forjado");
             }
         }
     }
@@ -308,7 +340,6 @@ public final class AuthTest {
         long n = r.u32();
         var lista = new java.util.ArrayList<byte[][]>();
         for (long i = 0; i < n; i++) {
-            r.string(32);
             lista.add(new byte[][]{r.bytes(16), r.bytes(1 << 20)});
         }
         r.end();
@@ -320,12 +351,12 @@ public final class AuthTest {
         var id = novaIdentidade();
         try (var relay = new RelayServer(id)) {
             int porta = relay.start(0);
-            byte[] envelope = new byte[200];
-            RANDOM.nextBytes(envelope);
             try (var alice = new Cliente(porta, "alice"); var bob = new Cliente(porta, "bob")) {
                 alice.registar(); bob.registar();
                 alice.autenticar(id.publicKeyBytes());          // o bob ainda NÃO está ligado
-                alice.enviar(MessageType.SEND, new Codec.Writer().string("bob").bytes(envelope).toByteArray());
+
+                byte[] envelope = envelope(alice, "bob", bob.kex.getPublic(), "olá offline");
+                alice.enviar(MessageType.SEND, envelope);
                 check(alice.receber().type() == MessageType.SEND_OK, "SEND_OK mesmo com o bob offline");
 
                 bob.autenticar(id.publicKeyBytes());
@@ -348,7 +379,7 @@ public final class AuthTest {
                  var mallory = new Cliente(porta, "mallory")) {
                 alice.registar(); bob.registar(); mallory.registar();
                 alice.autenticar(id.publicKeyBytes());
-                alice.enviar(MessageType.SEND, new Codec.Writer().string("bob").bytes(new byte[]{1, 2, 3}).toByteArray());
+                alice.enviar(MessageType.SEND, envelope(alice, "bob", bob.kex.getPublic(), "segredo"));
                 byte[] msgId = new Codec.Reader(alice.receber().payload()).bytes(16);
 
                 mallory.autenticar(id.publicKeyBytes());
@@ -448,7 +479,4 @@ public final class AuthTest {
         }
     }
 
-    // Enviar para um utilizador que não existe dá erro
-    static void testDestinatarioDesconhecidoDaErro() throws Exception {
-    }
 }

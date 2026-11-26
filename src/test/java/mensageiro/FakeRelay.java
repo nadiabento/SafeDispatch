@@ -23,7 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Relay mínimo SÓ PARA TESTES: permite testar o cliente sem depender do relay real (que ainda está em
- * construção). Segue o protocolo de docs/protocolo.md. Não guarda mensagens e não tem tokens.
+ * construção). Segue o protocolo de docs/protocolo.md.
  * Usa a RelayIdentity real do projeto para assinar o CHALLENGE.
  */
 final class FakeRelay implements Closeable {
@@ -110,7 +110,9 @@ final class FakeRelay implements Closeable {
                             nonce = null; // desafio de uso único
                             authedUser = helloUser;
                             online.put(authedUser, out);
-                            reply(out, MessageType.AUTH_OK, new byte[]{1});
+                            // AUTH_OK real: bytes token + u64 expiração (o FakeRelay não valida tokens)
+                            reply(out, MessageType.AUTH_OK, new Codec.Writer()
+                                    .bytes(new byte[32]).u64(System.currentTimeMillis() + 300_000).toByteArray());
                         }
                         case LOOKUP -> {
                             if (authedUser == null) { error(out, "não autenticado"); break; }
@@ -132,6 +134,11 @@ final class FakeRelay implements Closeable {
                             seenEnvelopes.add(m.payload());
                             reply(dest, MessageType.DELIVER, m.payload());
                             reply(out, MessageType.SEND_OK, new byte[0]);
+                        }
+                        case FETCH -> {
+                            // O FakeRelay não guarda mensagens: responde sempre "0 mensagens, nada por levantar"
+                            if (authedUser == null) { error(out, "não autenticado"); break; }
+                            reply(out, MessageType.FETCH_OK, new Codec.Writer().u8(0).u32(0).toByteArray());
                         }
                         default -> error(out, "tipo não suportado");
                     }

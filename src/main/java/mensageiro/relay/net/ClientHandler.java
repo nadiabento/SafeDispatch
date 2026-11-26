@@ -1,6 +1,8 @@
 package mensageiro.relay.net;
 
 import mensageiro.common.protocol.*;
+import mensageiro.common.crypto.Envelope;
+import mensageiro.common.crypto.Registration;
 import mensageiro.relay.auth.Authenticator;
 import mensageiro.relay.auth.Directory;
 import mensageiro.relay.store.MessageStore;
@@ -156,7 +158,7 @@ public final class ClientHandler implements Runnable {
         enviar(MessageType.AUTH_OK, new Codec.Writer().bytes(t.bytes()).u64(t.expiraEm()).toByteArray());
     }
 
-    // ---------- LOOKUP: chaves públicas de outro utilizador ----------
+    // ---------- LOOKUP: devolve a Registration (id, chaves e prova) de outro utilizador ----------
     private void procurar(byte[] payload) throws IOException {
         var r = new Codec.Reader(payload);
         String user = r.string(MAX_USER);
@@ -165,31 +167,42 @@ public final class ClientHandler implements Runnable {
 
         Directory.Entry e = authenticator.directory().procurar(user);
         if (e == null) { enviarErro(ERRO_DESTINATARIO, "utilizador desconhecido"); return; }
-        enviar(MessageType.LOOKUP_OK, new Codec.Writer()
-                .string(e.user()).bytes(e.pubSign()).bytes(e.pubKex()).toByteArray());
+        // Mesmo formato que o cliente usa no REGISTER: o cliente faz Registration.decode() e verifica a prova
+        enviar(MessageType.LOOKUP_OK, new Registration(e.user(), e.pubSign(), e.pubKex(), e.prova()).encode());
     }
 
-    // ---------- SEND: entrega já se o destinatário estiver ligado, senão guarda ----------
-    private void enviar(byte[] payload) throws IOException {
-        var r = new Codec.Reader(payload);
-        String destinatario = r.string(MAX_USER);
-        byte[] envelope = r.bytes(MAX_ENVELOPE);
-        r.end();
+    // ---------- SEND: o payload é o próprio envelope (formato do Envelope da Jessica) ----------
+    // O relay só lê o cabeçalho (remetente e destinatário) com Envelope.peek(): não verifica nem decifra.
+    private void enviar(byte[] envelope) throws IOException {
+        if (envelope.length > MAX_ENVELOPE) throw new ProtocolException("envelope demasiado grande");
         if (!exigirAutenticado()) return;
 
+        Envelope.Header h;
+        try {
+            h = Envelope.peek(envelope);
+        } catch (Envelope.InvalidEnvelopeException e) {
+            enviarErro(ERRO_PEDIDO_INVALIDO, "envelope malformado");
+            return;
+        }
+        // O remetente declarado tem de ser o utilizador autenticado nesta ligação
+        if (!h.senderId().equals(utilizador)) {
+            enviarErro(ERRO_PEDIDO_INVALIDO, "o remetente do envelope não é o utilizador autenticado");
+            return;
+        }
+        String destinatario = h.recipientId();
         // Só se aceitam mensagens para utilizadores registados
         if (authenticator.directory().procurar(destinatario) == null) {
             enviarErro(ERRO_DESTINATARIO, "destinatário desconhecido");
             return;
         }
-        byte[] msgId = new byte[TAMANHO_MSGID];
+        byte[] msgId = new byte[TAMANHO_MSGID];   // identificador de transporte do relay (usado no FETCH)
         RANDOM.nextBytes(msgId);
 
         boolean entregue = false;
         ClientHandler alvo = sessions.obter(destinatario);
         if (alvo != null) {
             try {
-                alvo.entregar(utilizador, msgId, envelope);    // 'utilizador' = remetente autenticado
+                alvo.entregar(envelope);
                 entregue = true;
             } catch (IOException e) {
                 // a ligação do destinatário falhou: cai para o armazenamento
@@ -227,7 +240,7 @@ public final class ClientHandler implements Runnable {
         var w = new Codec.Writer();
         w.u8(store.pendentes(utilizador) > lote.size() ? 1 : 0);
         w.u32(lote.size());
-        for (var m : lote) w.string(m.remetente()).bytes(m.msgId()).bytes(m.envelope());
+        for (var m : lote) w.bytes(m.msgId()).bytes(m.envelope());
         enviar(MessageType.FETCH_OK, w.toByteArray());
     }
 
@@ -251,10 +264,9 @@ public final class ClientHandler implements Runnable {
         return d != null && d.utilizador().equals(utilizador);
     }
 
-    /** Chamado por OUTRA thread (a do remetente) para entregar uma mensagem a este cliente. */
-    void entregar(String remetente, byte[] msgId, byte[] envelope) throws IOException {
-        enviar(MessageType.DELIVER,
-                new Codec.Writer().string(remetente).bytes(msgId).bytes(envelope).toByteArray());
+    /** Chamado por OUTRA thread (a do remetente) para entregar um envelope a este cliente. */
+    void entregar(byte[] envelope) throws IOException {
+        enviar(MessageType.DELIVER, envelope);
     }
 
     private boolean exigirAutenticado() throws IOException {
