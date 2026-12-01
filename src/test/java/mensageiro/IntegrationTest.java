@@ -6,6 +6,8 @@ import mensageiro.relay.RelayServer;
 import mensageiro.relay.auth.RelayIdentity;
 
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Random;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -15,9 +17,16 @@ import static mensageiro.Asserts.*;
 /** Cliente REAL (ClientSession) contra o relay REAL (RelayServer), sem fakes. */
 public final class IntegrationTest {
 
-    private static ClientSession sessao(int porta, byte[] relayPub, BlockingQueue<ClientSession.Received> inbox)
+    /** Espera (até 10 s) por uma mensagem cujo texto comece por 'prefixo', ignorando as anteriores. */
+    private static ClientSession.Received esperar(BlockingQueue<ClientSession.Received> inbox, String prefixo)
             throws Exception {
-        return new ClientSession("127.0.0.1", porta, relayPub, inbox::add, w -> { });
+        long fim = System.currentTimeMillis() + 10_000;
+        while (true) {
+            long resta = Math.max(1, fim - System.currentTimeMillis());
+            ClientSession.Received r = inbox.poll(resta, TimeUnit.MILLISECONDS);
+            assertTrue(r != null, "devia ter chegado uma mensagem começada por '" + prefixo + "'");
+            if (r.text().startsWith(prefixo)) return r;
+        }
     }
 
     private static ClientSession.Received proxima(BlockingQueue<ClientSession.Received> inbox) throws Exception {
@@ -66,5 +75,64 @@ public final class IntegrationTest {
                 assertEquals("para quem está offline", r.text(), "texto");
             }
         }
+    }
+
+        // Anexo de 600 KB entre dois clientes ligados: chega, verifica e o ficheiro é idêntico
+    static void testAnexoEntreClientesLigados() throws Exception {
+        var id = RelayIdentity.loadOrCreate(Files.createTempDirectory("relay-int"));
+        Path dir = Files.createTempDirectory("anexo-int");
+        byte[] dados = new byte[600_000];
+        new Random(3).nextBytes(dados);
+        Path orig = dir.resolve("foto.bin");
+        Files.write(orig, dados);
+        try (var relay = new RelayServer(id)) {
+            int porta = relay.start(0);
+            var inboxB = new LinkedBlockingQueue<ClientSession.Received>();
+            try (var a = sessao(porta, id.publicKeyBytes(), new LinkedBlockingQueue<>());
+                 var b = sessao(porta, id.publicKeyBytes(), inboxB)) {
+                b.setDownloadDir(dir.resolve("recebidos"));
+                a.register(Identity.generate("alice"));
+                b.register(Identity.generate("bob"));
+                a.sendFile("bob", orig);
+                esperar(inboxB, "anexo recebido");
+                byte[] recebido = Files.readAllBytes(dir.resolve("recebidos").resolve("bob").resolve("foto.bin"));
+                assertArrayEquals(dados, recebido, "o anexo recebido devia ser igual ao enviado");
+            }
+        }
+    }
+
+    // O destinatário está offline: o anexo fica guardado no relay e chega no login
+    static void testAnexoOfflineChegaNoLogin() throws Exception {
+        var id = RelayIdentity.loadOrCreate(Files.createTempDirectory("relay-int"));
+        Path dir = Files.createTempDirectory("anexo-int");
+        byte[] dados = new byte[300_000];
+        new Random(4).nextBytes(dados);
+        Path orig = dir.resolve("doc.bin");
+        Files.write(orig, dados);
+        try (var relay = new RelayServer(id)) {
+            int porta = relay.start(0);
+            Identity bob = Identity.generate("bob");
+            try (var b0 = sessao(porta, id.publicKeyBytes(), new LinkedBlockingQueue<>())) {
+                b0.register(bob);
+            }
+            Thread.sleep(300);
+            try (var a = sessao(porta, id.publicKeyBytes(), new LinkedBlockingQueue<>())) {
+                a.register(Identity.generate("alice"));
+                a.sendFile("bob", orig);
+            }
+            var inboxB = new LinkedBlockingQueue<ClientSession.Received>();
+            try (var b1 = sessao(porta, id.publicKeyBytes(), inboxB)) {
+                b1.setDownloadDir(dir.resolve("recebidos"));
+                b1.login(bob);
+                esperar(inboxB, "anexo recebido");
+                byte[] recebido = Files.readAllBytes(dir.resolve("recebidos").resolve("bob").resolve("doc.bin"));
+                assertArrayEquals(dados, recebido, "o anexo recebido devia ser igual ao enviado");
+            }
+        }
+    }
+
+    private static ClientSession sessao(int porta, byte[] relayPub, BlockingQueue<ClientSession.Received> inbox)
+            throws Exception {
+        return new ClientSession("127.0.0.1", porta, relayPub, inbox::add, w -> { });
     }
 }

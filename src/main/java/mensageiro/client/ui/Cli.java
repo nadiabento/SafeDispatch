@@ -17,6 +17,8 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Interface de linha de comandos. Lê comandos e mostra resultados; a lógica está na ClientSession e no KeyVault. */
 public final class Cli {
@@ -32,6 +34,7 @@ public final class Cli {
     private final Path vaultDir;
     private final boolean hidePassword; // true: usa a consola real (sem eco). Nos testes é false: lê de 'in'.
     private ClientSession session;
+    private final Map<String, Integer> failedLogins = new HashMap<>(); // palavras-passe erradas seguidas, por utilizador
 
     /** Para testes: as palavras-passe são lidas de 'in', nunca da consola real. */
     public Cli(BufferedReader in, PrintStream out, String host, int port, byte[] relayPub, Path vaultDir) {
@@ -85,6 +88,13 @@ public final class Cli {
                                 ? " Primeira vez com '" + p[1] + "': confirme a impressão digital por outro canal: " + l.fingerprint()
                                 : ""));
                     }
+                    case "sendfile" -> {
+                        need(p, 3, "sendfile <id> <ficheiro>");
+                        var l = session.sendFile(p[1], Path.of(p[2]));
+                        say("Anexo enviado." + (l.firstTime()
+                                ? " Primeira vez com '" + p[1] + "': confirme a impressão digital por outro canal: " + l.fingerprint()
+                                : ""));
+                    }
                     case "me" -> say("id: " + session.myId() + " — impressão digital: " + session.myFingerprint());
                     case "quit", "exit" -> { session.close(); return; }
                     default -> say("Comando desconhecido. Escreva 'help'.");
@@ -95,6 +105,8 @@ public final class Cli {
                 say("Cofre: " + e.getMessage());
             } catch (GeneralSecurityException e) {
                 say("Segurança: " + e.getMessage());
+            } catch (NoSuchFileException e) {
+                say("Erro: ficheiro não encontrado: " + e.getMessage());
             } catch (IOException e) {
                 say("Erro de rede/relay: " + e.getMessage());
             }
@@ -137,7 +149,11 @@ public final class Cli {
                 identity = KeyVault.unlock(file, pw);
             } catch (NoSuchFileException e) {
                 throw new IllegalArgumentException("cofre não encontrado");
+            } catch (KeyVault.VaultException e) {
+                penalize(id);   // palavra-passe errada: atraso crescente antes de nova tentativa
+                throw e;
             }
+            failedLogins.remove(id);
             if (!identity.userId.equals(id)) throw new KeyVault.VaultException("o cofre pertence a outro utilizador");
             session.login(identity);
             say("Autenticado como '" + id + "'.");
@@ -148,6 +164,18 @@ public final class Cli {
     }
 
     private Path vaultFile(String id) { return vaultDir.resolve(id + ".vault"); }
+
+    /** Atraso crescente após cada palavra-passe errada: 1, 2, 4, 8, 16 e depois 30 s. Só trava quem usa a aplicação. */
+    private void penalize(String id) {
+        int n = failedLogins.merge(id, 1, Integer::sum);
+        long ms = Math.min(1000L << Math.min(n - 1, 5), 30_000L);
+        say("(palavra-passe errada: a aguardar " + (ms / 1000) + " s antes de poder tentar de novo)");
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
 
     /** Lê a palavra-passe sem a mostrar, se houver consola; senão (ex.: terminal do IDE) lê normalmente. */
     private char[] askPassword(String prompt) throws IOException {
@@ -171,11 +199,12 @@ public final class Cli {
     private void help() {
         say("""
                 Comandos:
-                  register <id>        criar cofre com palavra-passe, registar no relay e autenticar
-                  login <id>           abrir o cofre e autenticar (já registado)
-                  lookup <id>          pesquisar um utilizador e ver a impressão digital
-                  send <id> <texto>    enviar uma mensagem cifrada de ponta a ponta
-                  me                   ver o seu id e a sua impressão digital
+                  register <id>              criar cofre com palavra-passe, registar no relay e autenticar
+                  login <id>                 abrir o cofre e autenticar (já registado)
+                  lookup <id>                pesquisar um utilizador e ver a impressão digital
+                  send <id> <texto>          enviar uma mensagem cifrada de ponta a ponta
+                  sendfile <id> <ficheiro>   enviar um anexo (até 8 MiB), cifrado por blocos
+                  me                         ver o seu id e a sua impressão digital
                   help | quit""");
     }
 }

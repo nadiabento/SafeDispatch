@@ -3,6 +3,7 @@ package mensageiro.client;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -21,6 +22,7 @@ import mensageiro.common.crypto.Registration;
 import mensageiro.common.protocol.Codec;
 import mensageiro.common.protocol.Frame;
 import mensageiro.common.protocol.MessageType;
+import mensageiro.client.transfer.Attachments;
 
 /**
  * Lógica do cliente: registar, autenticar, pesquisar, enviar e receber mensagens E2E.
@@ -56,6 +58,9 @@ public final class ClientSession implements Closeable {
     private volatile Identity me;
     private volatile byte[] token; // credencial devolvida pelo relay (opaca; o Módulo C define o formato)
     private volatile long tokenExpires;
+    // Pasta dos anexos recebidos (uma subpasta por utilizador) e o recetor que junta as partes de cada anexo.
+    private volatile Path downloadDir = Path.of("data", "client", "downloads");
+    private volatile Attachments.Receiver receiver;
 
     public ClientSession(String host, int port, byte[] relayPub,
                          Consumer<Received> onMessage, Consumer<String> onWarning) throws IOException {
@@ -110,6 +115,7 @@ public final class ClientSession implements Closeable {
         byte[] sig = id.signAuth(nonce);
         Frame.Message ok = conn.request(MessageType.AUTH, new Codec.Writer().bytes(sig).toByteArray(), MessageType.AUTH_OK);
         this.me = id;
+        this.receiver = new Attachments.Receiver(downloadDir.resolve(id.userId));
         Codec.Reader ar = new Codec.Reader(ok.payload());
         this.token = ar.bytes(256);          // o token (opaco)
         this.tokenExpires = ar.u64();        // quando expira (ms)
@@ -194,6 +200,25 @@ public final class ClientSession implements Closeable {
         return l;
     }
 
+
+    /** Pasta onde guardar os anexos recebidos. Chamar antes do login (os testes usam uma pasta temporária). */
+    public void setDownloadDir(Path dir) { this.downloadDir = dir; }
+
+    /**
+     * Envia um ficheiro: cifra-o por blocos (Módulo B) e envia uma mensagem de início e uma por cada parte,
+     * todas em envelopes normais cifrados de ponta a ponta. O relay não sabe que são anexos.
+     */
+    public Lookup sendFile(String to, Path file) throws IOException, GeneralSecurityException {
+        Identity id = requireMe();
+        Lookup l = lookup(to);
+        var pub = Keys.decodeAgreementPublic(l.contact().agreePub());
+        for (byte[] plain : Attachments.prepare(file)) {
+            byte[] env = Envelope.seal(plain, id.userId, id.signKeys.getPrivate(), to, pub);
+            conn.request(MessageType.SEND, env, MessageType.SEND_OK);
+        }
+        return l;
+    }
+
     // ---------------- receber ----------------
 
     private void handleDeliver(byte[] envelope) {
@@ -210,6 +235,12 @@ public final class ClientSession implements Closeable {
             if (l.firstTime()) {
                 onWarning.accept("primeira mensagem de '" + h.senderId()
                         + "'. Confirme a impressão digital por outro canal: " + l.fingerprint());
+            }
+            if (Attachments.isAttachment(o.plaintext())) {
+                Attachments.Receiver rc = receiver;
+                String res = (rc == null) ? null : rc.accept(o.senderId(), o.plaintext());
+                if (res != null) onMessage.accept(new Received(o.senderId(), res, o.timestamp()));
+                return;
             }
             onMessage.accept(new Received(o.senderId(), new String(o.plaintext(), StandardCharsets.UTF_8), o.timestamp()));
         } catch (Exception e) {
