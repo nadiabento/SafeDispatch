@@ -1,12 +1,11 @@
 package mensageiro.client;
 
-import mensageiro.client.ui.Cli;
-
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import mensageiro.client.ui.Cli;
 
 /**
  * Arranque do cliente. Uso: ClientMain <host> <porta> <relay.pub>

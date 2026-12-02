@@ -6,7 +6,7 @@ Nadia Bento e Jessica Pereira
 
 | Módulo | Tema                                 | Onde está                                                                 |
 | ------ | ------------------------------------ | ------------------------------------------------------------------------- |
-| A      | Proteção da chave privada no cliente | `client/keystore` (`KeyVault`)                                            |
+| A      | Proteção da chave privada no cliente | `client/keystore` (`KeyVault`, `UnlockThrottle`)                          |
 | B      | Anexos grandes cifrados por blocos   | `client/transfer` (`ChunkedEncryptor`, `ChunkedDecryptor`, `Attachments`) |
 | C      | Credenciais temporárias (tokens)     | `relay/token` (`TokenService`)                                            |
 
@@ -84,13 +84,13 @@ Os anexos recebidos ficam em `data/client/downloads/<utilizador>/`.
 ./scripts/test.sh
 ```
 
-Compila e corre todos os testes com um executor próprio (`TestRunner`, sem JUnit). Resultado esperado: **131 ok, 0 falhas**.
+Compila e corre todos os testes com um executor próprio (`TestRunner`, sem JUnit). Resultado esperado: **137 ok, 0 falhas**.
 
-| Tipo              | Testes                                                                                                                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Unitários         | `BytesKdfTest`, `CodecTest`, `FrameTest`, `EnvelopeTest`, `ProofsTest`, `RelayIdentityTest`, `KeyVaultTest`, `TokenTest`, `StoreTest`, `ChunkedTest`, `AttachmentsTest`, `SmokeTest` |
-| Protocolo e relay | `AuthTest` (registo, autenticação, envio, tokens, `FETCH`, limites)                                                                                                                  |
-| Fluxos completos  | `ClientFlowTest` (cliente contra o `FakeRelay`, um relay falso que se porta mal de propósito), `IntegrationTest` (cliente real contra relay real, incluindo anexos)                  |
+| Tipo              | Testes                                                                                                                                                                                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unitários         | `BytesKdfTest`, `CodecTest`, `FrameTest`, `EnvelopeTest`, `ProofsTest`, `RelayIdentityTest`, `KeyVaultTest`, `UnlockThrottleTest`, `TokenTest`, `StoreTest`, `ChunkedTest`, `ChunkedBigFileTest`, `AttachmentsTest`, `SmokeTest` |
+| Protocolo e relay | `AuthTest` (registo, autenticação, envio, tokens, `FETCH`, limites)                                                                                                                                                                                       |
+| Fluxos completos  | `ClientFlowTest` (cliente contra o `FakeRelay`, um relay falso que se porta mal de propósito), `IntegrationTest` (cliente real contra relay real, incluindo anexos)                                                                                       |
 
 ## Estrutura do código
 
@@ -109,7 +109,7 @@ src/main/java/mensageiro/
     ├── ClientMain, ClientSession
     ├── ui/         Cli
     ├── net/        RelayConnection
-    ├── keystore/   KeyVault, Identity                              (módulo A)
+    ├── keystore/   KeyVault, UnlockThrottle, Identity              (módulo A)
     ├── transfer/   ChunkedEncryptor, ChunkedDecryptor, Attachments (módulo B)
     └── trust/      Contacts                                        (TOFU)
 src/test/java/mensageiro/   testes, FakeRelay, TestRunner, Asserts
@@ -129,6 +129,8 @@ O formato completo está no documento de arquitetura.
 - **Impressões digitais (TOFU)** só vivem em memória, por isso perdem-se quando o cliente fecha.
 - **Tokens sem revogação**: um token roubado vale até expirar (5 minutos).
 - O relay vê **metadados** (quem fala com quem, quando, tamanhos).
+- **Anexos em memória no transporte**: a cifra e a decifra por blocos são em fluxo (testadas com 128 MiB em 32 MiB de memória), mas o envio e a receção juntam o anexo cifrado em memória (máximo 8 MiB).
+- **Repetição de mensagens**: o cliente descarta mensagens repetidas pelo `msgId`, mas só enquanto está aberto. O `timestamp` do envelope não é verificado.
 - A análise completa está no **relatório de ameaças**.
 
 ## Utilização de IA
