@@ -3,6 +3,7 @@ package mensageiro.client.ui;
 import mensageiro.client.ClientSession;
 import mensageiro.client.keystore.Identity;
 import mensageiro.client.keystore.KeyVault;
+import mensageiro.client.keystore.UnlockThrottle;
 import mensageiro.common.crypto.Registration;
 
 import java.io.BufferedReader;
@@ -17,8 +18,6 @@ import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
-import java.util.HashMap;
-import java.util.Map;
 
 /** Interface de linha de comandos. Lê comandos e mostra resultados; a lógica está na ClientSession e no KeyVault. */
 public final class Cli {
@@ -34,7 +33,7 @@ public final class Cli {
     private final Path vaultDir;
     private final boolean hidePassword; // true: usa a consola real (sem eco). Nos testes é false: lê de 'in'.
     private ClientSession session;
-    private final Map<String, Integer> failedLogins = new HashMap<>(); // palavras-passe erradas seguidas, por utilizador
+    private final UnlockThrottle throttle = new UnlockThrottle(); // atraso crescente após palavras-passe erradas (módulo A)
 
     /** Para testes: as palavras-passe são lidas de 'in', nunca da consola real. */
     public Cli(BufferedReader in, PrintStream out, String host, int port, byte[] relayPub, Path vaultDir) {
@@ -153,7 +152,7 @@ public final class Cli {
                 penalize(id);   // palavra-passe errada: atraso crescente antes de nova tentativa
                 throw e;
             }
-            failedLogins.remove(id);
+            throttle.recordSuccess(id);
             if (!identity.userId.equals(id)) throw new KeyVault.VaultException("o cofre pertence a outro utilizador");
             session.login(identity);
             say("Autenticado como '" + id + "'.");
@@ -165,16 +164,11 @@ public final class Cli {
 
     private Path vaultFile(String id) { return vaultDir.resolve(id + ".vault"); }
 
-    /** Atraso crescente após cada palavra-passe errada: 1, 2, 4, 8, 16 e depois 30 s. Só trava quem usa a aplicação. */
+    /** Atraso crescente após cada palavra-passe errada (ver UnlockThrottle). Só trava quem usa a aplicação. */
     private void penalize(String id) {
-        int n = failedLogins.merge(id, 1, Integer::sum);
-        long ms = Math.min(1000L << Math.min(n - 1, 5), 30_000L);
+        long ms = throttle.recordFailure(id);
         say("(palavra-passe errada: a aguardar " + (ms / 1000) + " s antes de poder tentar de novo)");
-        try {
-            Thread.sleep(ms);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
+        throttle.await(ms);
     }
 
     /** Lê a palavra-passe sem a mostrar, se houver consola; senão (ex.: terminal do IDE) lê normalmente. */

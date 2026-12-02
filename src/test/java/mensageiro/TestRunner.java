@@ -76,7 +76,7 @@ public final class TestRunner {
     public static void main(String[] args) {
         // Estilo testXxx (testes da Jessica)
         for (Class<?> c : new Class<?>[]{BytesKdfTest.class, EnvelopeTest.class, ProofsTest.class,
-                KeyVaultTest.class, ClientFlowTest.class}) {
+                KeyVaultTest.class, UnlockThrottleTest.class, ChunkedBigFileTest.class, ClientFlowTest.class}) {
             registerTestMethods(c);
         }
 

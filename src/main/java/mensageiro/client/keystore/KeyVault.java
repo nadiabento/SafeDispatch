@@ -32,7 +32,8 @@ import java.util.Arrays;
  *  - qualquer byte alterado (cabeçalho ou cifra) faz a decifra falhar (GCM);
  *  - "palavra-passe errada" e "ficheiro alterado" são indistinguíveis, o que é inevitável com AEAD.
  *
- * Ainda por fazer neste ficheiro (Módulo A): atraso crescente após tentativas falhadas.
+ * O atraso crescente após tentativas falhadas não está aqui: está em UnlockThrottle (usado pelo Cli).
+ * Só trava quem usa a aplicação; quem copia o ficheiro ataca offline (ver o relatório, secção 4.1).
  */
 public final class KeyVault {
 
