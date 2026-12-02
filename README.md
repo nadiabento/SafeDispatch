@@ -1,132 +1,136 @@
-# SafeDispatch — Mensageiro Seguro (Grupo 5)
+# SafeDispatch — Mensageiro Seguro
 
-Sistema de mensagens seguras para uma empresa de logística (centro de despacho e motoristas em viagem), desenvolvido em Java para a disciplina de Segurança Informática.
+Sistema de mensagens com **cifra ponta a ponta**, feito em Java (apenas a biblioteca standard, sem TLS e sem serialização Java) para a disciplina de **Segurança Informática**.
 
-Compõe-se de:
+Nadia Bento e Jessica Pereira
 
-- **Cliente**: regista-se, descobre outros utilizadores e troca mensagens cifradas de ponta a ponta.
-- **Relay**: servidor que encaminha e guarda mensagens, sem nunca ter acesso ao conteúdo em claro.
+| Módulo | Tema                                 | Onde está                                                                 |
+| ------ | ------------------------------------ | ------------------------------------------------------------------------- |
+| A      | Proteção da chave privada no cliente | `client/keystore` (`KeyVault`)                                            |
+| B      | Anexos grandes cifrados por blocos   | `client/transfer` (`ChunkedEncryptor`, `ChunkedDecryptor`, `Attachments`) |
+| C      | Credenciais temporárias (tokens)     | `relay/token` (`TokenService`)                                            |
 
-Restrições do projeto: só bibliotecas do JDK (JCA), sockets TCP (`java.net.Socket`/`ServerSocket`), protocolo de mensagens próprio, sem TLS e sem serialização nativa de Java.
+---
 
-## Módulos específicos do grupo
+## O que faz
 
-| Módulo | Tema                                                                                    |
-| ------ | --------------------------------------------------------------------------------------- |
-| A      | Proteção da chave privada no cliente (PBKDF2, atraso crescente, deteção de adulteração) |
-| B      | Anexos grandes cifrados por blocos (AEAD, nonce por contador, processamento em fluxo)   |
-| C      | Credenciais temporárias (tokens com identidade, âmbito e expiração, com renovação)      |
-
-## Equipa
-
-| Elemento | Responsabilidade                                                    |
-| -------- | ------------------------------------------------------------------- |
-| Nadia    | Relay e protocolo (`relay/`, `common/protocol/`), módulo C          |
-| Jessica  | Cliente e criptografia (`client/`, `common/crypto/`), módulos A e B |
-
-Detalhes em `docs/DIVISAO.md`.
+- **Registo e autenticação** por desafio-resposta com Ed25519; o cliente também verifica que fala com o relay certo.
+- **Mensagens ponta a ponta**: X25519 efémera + HKDF + AES-256-GCM, com assinatura Ed25519 do remetente. O relay nunca vê o conteúdo.
+- **Entrega imediata** a quem está ligado e **armazenamento diferido** (com limites e validade) para quem está offline.
+- **Anexos até 8 MiB**, cifrados por blocos, com deteção de blocos alterados, trocados, removidos ou de ficheiros cortados.
+- **Cofre de chaves** protegido por palavra-passe (PBKDF2-HMAC-SHA-256, 600 000 iterações, AES-256-GCM) e atraso crescente após palavras-passe erradas.
+- **Tokens com MAC** (HMAC-SHA-256), validade de 5 minutos, renováveis até 1 hora.
+- **Confirmação de impressões digitais** na primeira conversa com cada contacto (TOFU).
 
 ## Requisitos
 
-- **JDK 17 ou superior** (testado com Temurin 21).
-- Em Windows: **Git Bash** (incluído no Git para Windows) para correr os scripts `.sh`.
-- Sem dependências externas.
+- **JDK 21** (testado com 21.0.13). Não há dependências externas.
+- Em Windows, usa o **Git Bash** para correr os scripts `.sh`.
 
-Confirma a instalação:
-
-```bash
-javac -version
-```
-
-Em Windows, se o Git Bash não encontrar o `javac`, acrescenta a pasta `bin` do JDK ao PATH (ajusta o caminho à tua versão):
+## Compilar
 
 ```bash
-export PATH="/c/Program Files/Eclipse Adoptium/jdk-21.0.13.9-hotspot/bin:$PATH"
+./scripts/build.sh
 ```
 
-## Compilar e testar
-
-```bash
-./scripts/build.sh     # compila para out/
-./scripts/test.sh      # compila e corre todos os testes
-```
-
-Resultado esperado: todos os testes com `OK` e `N ok, 0 falhas` no fim.
+Compila o código para `out/main` e os testes para `out/test`. Deve terminar com `build ok`.
+Os scripts de arranque **não compilam**: corre sempre o `build.sh` depois de alterar o código.
 
 ## Executar
 
-> TODO: confirmar os argumentos finais quando o relay e o cliente estiverem implementados.
-
-1. Arrancar o relay (porta 5000):
-
-   ```bash
-   ./scripts/run-relay.sh 5000
-   ```
-
-2. Noutro terminal, arrancar um cliente:
-
-   ```bash
-   ./scripts/run-client.sh localhost 5000
-   ```
-
-3. Noutro terminal, arrancar um segundo cliente com o mesmo comando.
-
-4. Comandos disponíveis no cliente: TODO (registar, descobrir, enviar, levantar mensagens, enviar ficheiro).
-
-## Estrutura do projeto
-
-```
-src/main/java/mensageiro/
-├── common/
-│   ├── protocol/   framing (Frame), campos (Codec), tipos de mensagem
-│   └── crypto/     envelope E2E, chaves, assinaturas, KDF
-├── client/
-│   ├── ui/         interface de linha de comandos
-│   ├── net/        ligação ao relay
-│   ├── keystore/   proteção da chave privada (módulo A)
-│   └── transfer/   anexos em blocos AEAD (módulo B)
-└── relay/
-    ├── net/        servidor TCP concorrente
-    ├── auth/       registo, autenticação, diretório
-    ├── store/      armazenamento diferido e autorização
-    └── token/      credenciais temporárias (módulo C)
-
-src/test/java/mensageiro/   testes (runner próprio, sem JUnit)
-scripts/                    build, test, run, package
-docs/                       protocolo, arquitetura, ameaças, decisões
-```
-
-## Documentação
-
-| Ficheiro              | Conteúdo                                     |
-| --------------------- | -------------------------------------------- |
-| `docs/protocolo.md`   | Formato das mensagens e fluxos cliente/relay |
-| `docs/arquitetura.md` | Componentes, elementos de segurança e fluxos |
-| `docs/ameacas.md`     | Análise de ameaças, mitigações e limitações  |
-| `docs/decisoes/`      | Decisões de segurança justificadas           |
-| `docs/DIVISAO.md`     | Divisão do trabalho                          |
-
-## Fluxo de trabalho
-
-Ver `CONTRIBUTING.md`. Resumo: cada pessoa trabalha na sua branch, abre um Pull Request para a `main` e a outra pessoa revê antes do merge.
-
-
-## Como executar
-
-Requisitos: JDK 17 ou superior (`javac` e `java` no PATH). Em Windows usar o Git Bash. Todos os comandos a partir da raiz do repositório.
+### 1. Relay
 
 ```bash
-./scripts/build.sh                                  # compila para out/
-./scripts/test.sh                                   # corre todos os testes
-./scripts/run-relay.sh 5000                         # terminal 1: relay (cria data/relay.pub na primeira vez)
-./scripts/run-client.sh 127.0.0.1 5000 data/relay.pub   # terminal 2: cliente da Alice
-./scripts/run-client.sh 127.0.0.1 5000 data/relay.pub   # terminal 3: cliente do Bob
+./scripts/run-relay.sh 5000
 ```
 
-No cliente da Alice: `register alice` (pede uma palavra-passe e cria o cofre em `data/client/alice.vault`). No do Bob: `register bob`.
-Depois, na Alice: `send bob Olá Bob!` — a mensagem aparece no terminal do Bob.
-Nas execuções seguintes usa-se `login alice` (abre o cofre) em vez de `register`.
-Comandos: `register <id>`, `login <id>`, `lookup <id>`, `send <id> <texto>`, `me`, `help`, `quit`.
+No primeiro arranque cria a identidade do relay em `data/relay.key` (privada, não versionar) e `data/relay.pub` (pública). Mostra a impressão digital do relay.
 
-O relay mostra a sua impressão digital no arranque; confirme-a por um canal de confiança antes de distribuir a `relay.pub`.
-Na primeira vez que se fala com alguém, o cliente mostra a impressão digital dessa pessoa: compare-a por outro canal (voz, pessoalmente).
+### 2. Clientes (um terminal por cliente)
+
+```bash
+./scripts/run-client.sh 127.0.0.1 5000 data/relay.pub
+```
+
+O terceiro argumento é a chave pública do relay. O cliente só confia num relay que prove ter a chave privada correspondente. Para correr os clientes noutra máquina, copia o `relay.pub` para lá.
+
+### Comandos do cliente
+
+| Comando                    | O que faz                                                               |
+| -------------------------- | ----------------------------------------------------------------------- |
+| `register <id>`            | cria o cofre com palavra-passe, regista no relay e autentica            |
+| `login <id>`               | abre o cofre e autentica (já registado); levanta as mensagens guardadas |
+| `lookup <id>`              | pesquisa um utilizador e mostra a impressão digital                     |
+| `send <id> <texto>`        | envia uma mensagem cifrada                                              |
+| `sendfile <id> <ficheiro>` | envia um anexo (até 8 MiB)                                              |
+| `me`                       | mostra o teu id e a tua impressão digital                               |
+| `help`, `quit`             | ajuda e saída                                                           |
+
+Os identificadores têm 1 a 32 caracteres (`A-Z a-z 0-9 . _ -`) e **distinguem maiúsculas de minúsculas**.
+Os anexos recebidos ficam em `data/client/downloads/<utilizador>/`.
+
+### Exemplo rápido
+
+```text
+# terminal 2                          # terminal 3
+> register alice                      > register miguel
+> send miguel olá Miguel              [12:00:01] alice: olá Miguel
+> sendfile miguel foto.png            anexo recebido de 'alice': foto.png ...
+```
+
+## Testes
+
+```bash
+./scripts/test.sh
+```
+
+Compila e corre todos os testes com um executor próprio (`TestRunner`, sem JUnit). Resultado esperado: **131 ok, 0 falhas**.
+
+| Tipo              | Testes                                                                                                                                                                               |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Unitários         | `BytesKdfTest`, `CodecTest`, `FrameTest`, `EnvelopeTest`, `ProofsTest`, `RelayIdentityTest`, `KeyVaultTest`, `TokenTest`, `StoreTest`, `ChunkedTest`, `AttachmentsTest`, `SmokeTest` |
+| Protocolo e relay | `AuthTest` (registo, autenticação, envio, tokens, `FETCH`, limites)                                                                                                                  |
+| Fluxos completos  | `ClientFlowTest` (cliente contra o `FakeRelay`, um relay falso que se porta mal de propósito), `IntegrationTest` (cliente real contra relay real, incluindo anexos)                  |
+
+## Estrutura do código
+
+```text
+src/main/java/mensageiro/
+├── common/
+│   ├── protocol/   Frame, Codec, MessageType, ProtocolException   (trama e codificação)
+│   └── crypto/     Envelope, Proofs, Registration, Keys, Kdf, Bytes
+├── relay/
+│   ├── RelayMain, RelayServer
+│   ├── auth/       Authenticator, Directory, RelayIdentity
+│   ├── net/        ClientHandler, Sessions
+│   ├── store/      MessageStore                                    (mensagens pendentes)
+│   └── token/      TokenService                                    (módulo C)
+└── client/
+    ├── ClientMain, ClientSession
+    ├── ui/         Cli
+    ├── net/        RelayConnection
+    ├── keystore/   KeyVault, Identity                              (módulo A)
+    ├── transfer/   ChunkedEncryptor, ChunkedDecryptor, Attachments (módulo B)
+    └── trust/      Contacts                                        (TOFU)
+src/test/java/mensageiro/   testes, FakeRelay, TestRunner, Asserts
+scripts/                    build.sh, run-relay.sh, run-client.sh, test.sh
+```
+
+## Protocolo em resumo
+
+Trama TCP: `u32 comprimento | u8 tipo | payload` (máximo 1 MiB, verificado antes de alocar memória).
+Mensagens: `REGISTER`, `LOOKUP`, `AUTH_HELLO` → `CHALLENGE` → `AUTH` → `AUTH_OK` (com token), `SEND` / `DELIVER`, `FETCH`, `RENEW` e `ERROR`.
+O formato completo está no documento de arquitetura.
+
+## Limitações assumidas
+
+- **Sem canal cifrado** entre cliente e relay (sem TLS, por requisito): o conteúdo está protegido pelo envelope, mas os metadados e os tokens são visíveis na rede.
+- **O relay guarda tudo em memória**: reiniciá-lo apaga registos e mensagens pendentes. A chave do relay está em claro em `data/relay.key`.
+- **Impressões digitais (TOFU)** só vivem em memória, por isso perdem-se quando o cliente fecha.
+- **Tokens sem revogação**: um token roubado vale até expirar (5 minutos).
+- O relay vê **metadados** (quem fala com quem, quando, tamanhos).
+- A análise completa está no **relatório de ameaças**.
+
+## Utilização de IA
+
+Declarada no relatório de ameaças (secção 7).

@@ -23,7 +23,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Relay mínimo SÓ PARA TESTES: permite testar o cliente sem depender do relay real (que ainda está em
- * construção). Segue o protocolo de docs/protocolo.md.
+ * construção). Segue o protocolo descrito no documento de arquitetura.
  * Usa a RelayIdentity real do projeto para assinar o CHALLENGE.
  */
 final class FakeRelay implements Closeable {
